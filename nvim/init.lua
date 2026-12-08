@@ -1,3 +1,6 @@
+-- Enable faster startup by caching compiled Lua modules
+vim.loader.enable()
+
 -- Set <space> as the leader key
 -- See `:help mapleader`
 --  NOTE: Must happen before plugins are required (otherwise wrong leader will be used)
@@ -114,9 +117,7 @@ vim.keymap.set('n', '<leader>e', function()
   end
 end, { desc = 'Toggle file explorer' })
 
--- Diagnostic keymaps
-vim.keymap.set('n', '[d', vim.diagnostic.goto_prev, { desc = 'Go to previous diagnostic message' })
-vim.keymap.set('n', ']d', vim.diagnostic.goto_next, { desc = 'Go to next diagnostic message' })
+-- Diagnostic keymaps (Neovim 0.11+ maps `[d` and `]d` by default)
 vim.keymap.set('n', '<leader>d', vim.diagnostic.open_float, { desc = 'Open floating diagnostic message' })
 vim.keymap.set('n', '<leader>q', vim.diagnostic.setloclist, { desc = 'Open diagnostics list' })
 
@@ -158,11 +159,10 @@ require('lazy').setup({
 
   -- Git related plugins
   'tpope/vim-fugitive',
-  -- Detect tabstop and shiftwidth automatically
-  'tpope/vim-sleuth',
 
-  'windwp/nvim-ts-autotag',
-  'NMAC427/guess-indent.nvim',
+  { 'windwp/nvim-ts-autotag', opts = {} },
+  -- Detect tabstop and shiftwidth automatically
+  { 'NMAC427/guess-indent.nvim', opts = {} },
   -- NOTE: This is where your plugins related to LSP can be installed.
   --  The configuration is done below. Search for lspconfig to find it below.
   {
@@ -260,6 +260,16 @@ require('lazy').setup({
             return diagnostic_message[diagnostic.severity]
           end,
         },
+        -- Auto open the float when jumping with `[d` and `]d`
+        jump = {
+          on_jump = function(_, bufnr)
+            vim.diagnostic.open_float {
+              bufnr = bufnr,
+              scope = 'cursor',
+              focus = false,
+            }
+          end,
+        },
       }
 
       local servers = {
@@ -269,32 +279,11 @@ require('lazy').setup({
         pyright = {},
         yamlls = {},
         graphql = { filetypes = { 'graphql' } },
+        tsc = {},
+        typos_lsp = {},
         lua_ls = {
           on_init = function(client)
             client.server_capabilities.documentFormattingProvider = false -- Disable formatting (formatting is done by stylua)
-
-            if client.workspace_folders then
-              local path = client.workspace_folders[1].name
-              if path ~= vim.fn.stdpath 'config' and (vim.uv.fs_stat(path .. '/.luarc.json') or vim.uv.fs_stat(path .. '/.luarc.jsonc')) then
-                return
-              end
-            end
-
-            client.config.settings.Lua = vim.tbl_deep_extend('force', client.config.settings.Lua, {
-              runtime = {
-                version = 'LuaJIT',
-                path = { 'lua/?.lua', 'lua/?/init.lua' },
-              },
-              workspace = {
-                checkThirdParty = false,
-                -- NOTE: this is a lot slower and will cause issues when working on your own configuration.
-                --  See https://github.com/neovim/nvim-lspconfig/issues/3189
-                library = vim.tbl_extend('force', vim.api.nvim_get_runtime_file('', true), {
-                  '${3rd}/luv/library',
-                  '${3rd}/busted/library',
-                }),
-              },
-            })
           end,
           ---@type lspconfig.settings.lua_ls
           settings = {
@@ -305,10 +294,13 @@ require('lazy').setup({
         },
       }
 
+      require('mason-lspconfig').setup {
+        automatic_enable = false,
+      }
+
       local ensure_installed = vim.tbl_keys(servers or {})
       vim.list_extend(ensure_installed, {
         'stylua', -- Used to format lua code
-        'typos-lsp',
       })
       require('mason-tool-installer').setup { ensure_installed = ensure_installed }
 
@@ -346,7 +338,7 @@ require('lazy').setup({
       },
       signature = { enabled = true },
       sources = {
-        default = { 'lsp', 'path', 'snippets', 'buffer' },
+        default = { 'lazydev', 'lsp', 'path', 'snippets', 'buffer' },
         providers = {
           lazydev = { module = 'lazydev.integrations.blink', score_offset = 100 },
         },
@@ -361,8 +353,7 @@ require('lazy').setup({
     opts = {
       delay = 0,
       icons = {
-        mappings = vim.g.nerd_font,
-        keys = vim.g.nerd_font,
+        mappings = vim.g.have_nerd_font,
       },
       spec = {
         { '<leader>c', group = '[C]ode' },
@@ -381,7 +372,7 @@ require('lazy').setup({
     'lewis6991/gitsigns.nvim',
     opts = {
       on_attach = function(bufnr)
-        local gs = package.loaded.gitsigns
+        local gitsigns = require 'gitsigns'
 
         local function map(mode, l, r, opts)
           opts = opts or {}
@@ -390,55 +381,55 @@ require('lazy').setup({
         end
 
         -- Navigation
-        map({ 'n', 'v' }, ']c', function()
+        map('n', ']c', function()
           if vim.wo.diff then
-            return ']c'
+            vim.cmd.normal { ']c', bang = true }
+          else
+            gitsigns.nav_hunk 'next'
           end
-          vim.schedule(function()
-            gs.next_hunk()
-          end)
-          return '<Ignore>'
-        end, { expr = true, desc = 'Jump to next hunk' })
+        end, { desc = 'Jump to next git [c]hange' })
 
-        map({ 'n', 'v' }, '[c', function()
+        map('n', '[c', function()
           if vim.wo.diff then
-            return '[c'
+            vim.cmd.normal { '[c', bang = true }
+          else
+            gitsigns.nav_hunk 'prev'
           end
-          vim.schedule(function()
-            gs.prev_hunk()
-          end)
-          return '<Ignore>'
-        end, { expr = true, desc = 'Jump to previous hunk' })
+        end, { desc = 'Jump to previous git [c]hange' })
 
         -- Actions
         -- visual mode
         map('v', '<leader>hs', function()
-          gs.stage_hunk { vim.fn.line '.', vim.fn.line 'v' }
-        end, { desc = 'stage git hunk' })
+          gitsigns.stage_hunk { vim.fn.line '.', vim.fn.line 'v' }
+        end, { desc = 'git [s]tage hunk' })
         map('v', '<leader>hr', function()
-          gs.reset_hunk { vim.fn.line '.', vim.fn.line 'v' }
-        end, { desc = 'reset git hunk' })
+          gitsigns.reset_hunk { vim.fn.line '.', vim.fn.line 'v' }
+        end, { desc = 'git [r]eset hunk' })
         -- normal mode
-        map('n', '<leader>hs', gs.stage_hunk, { desc = 'git stage hunk' })
-        map('n', '<leader>hr', gs.reset_hunk, { desc = 'git reset hunk' })
-        map('n', '<leader>hS', gs.stage_buffer, { desc = 'git Stage buffer' })
-        map('n', '<leader>hu', gs.undo_stage_hunk, { desc = 'undo stage hunk' })
-        map('n', '<leader>hR', gs.reset_buffer, { desc = 'git Reset buffer' })
-        map('n', '<leader>hp', gs.preview_hunk, { desc = 'preview git hunk' })
+        map('n', '<leader>hs', gitsigns.stage_hunk, { desc = 'git [s]tage hunk' })
+        map('n', '<leader>hr', gitsigns.reset_hunk, { desc = 'git [r]eset hunk' })
+        map('n', '<leader>hS', gitsigns.stage_buffer, { desc = 'git [S]tage buffer' })
+        map('n', '<leader>hR', gitsigns.reset_buffer, { desc = 'git [R]eset buffer' })
+        map('n', '<leader>hp', gitsigns.preview_hunk, { desc = 'git [p]review hunk' })
+        map('n', '<leader>hi', gitsigns.preview_hunk_inline, { desc = 'git preview hunk [i]nline' })
         map('n', '<leader>hb', function()
-          gs.blame_line { full = false }
-        end, { desc = 'git blame line' })
-        map('n', '<leader>hd', gs.diffthis, { desc = 'git diff against index' })
+          gitsigns.blame_line { full = false }
+        end, { desc = 'git [b]lame line' })
+        map('n', '<leader>hd', gitsigns.diffthis, { desc = 'git [d]iff against index' })
         map('n', '<leader>hD', function()
-          gs.diffthis '~'
-        end, { desc = 'git diff against last commit' })
+          gitsigns.diffthis '~'
+        end, { desc = 'git [D]iff against last commit' })
+        map('n', '<leader>hQ', function()
+          gitsigns.setqflist 'all'
+        end, { desc = 'git hunk [Q]uickfix list (all files in repo)' })
+        map('n', '<leader>hq', gitsigns.setqflist, { desc = 'git hunk [q]uickfix list (this file)' })
 
         -- Toggles
-        map('n', '<leader>tb', gs.toggle_current_line_blame, { desc = 'toggle git blame line' })
-        map('n', '<leader>td', gs.toggle_deleted, { desc = 'toggle git show deleted' })
+        map('n', '<leader>tb', gitsigns.toggle_current_line_blame, { desc = '[T]oggle git show [b]lame line' })
+        map('n', '<leader>tw', gitsigns.toggle_word_diff, { desc = '[T]oggle git intra-line [w]ord diff' })
 
         -- Text object
-        map({ 'o', 'x' }, 'ih', ':<C-U>Gitsigns select_hunk<CR>', { desc = 'select git hunk' })
+        map({ 'o', 'x' }, 'ih', gitsigns.select_hunk, { desc = 'select git hunk' })
       end,
     },
   },
@@ -463,21 +454,32 @@ require('lazy').setup({
   },
 
   {
-    'echasnovski/mini.nvim',
+    'nvim-mini/mini.nvim',
+    priority = 900,
     config = function()
+      if vim.g.have_nerd_font then
+        require('mini.icons').setup()
+        MiniIcons.mock_nvim_web_devicons()
+      end
+
       -- Better Around/Inside textobjects
       --
       -- Examples:
       --  - va)  - [V]isually select [A]round [)]paren
-      --  - yinq - [Y]ank [I]nside [N]ext [']quote
+      --  - yiiq - [Y]ank [I]nside [I]+1 [Q]uote
       --  - ci'  - [C]hange [I]nside [']quote
       local ai = require 'mini.ai'
       ai.setup {
+        -- Avoid conflicts with built-in incremental selection mappings on Neovim >= 0.12 (`an`/`in`)
+        mappings = {
+          around_next = 'aa',
+          inside_next = 'ii',
+        },
         n_lines = 500,
         custom_textobjects = {
-          f = ai.gen_spec.treesitter({ a = '@function.outer', i = '@function.inner' }, { use_nvim_treesitter = true }),
-          c = ai.gen_spec.treesitter({ a = '@class.outer', i = '@class.inner' }, { use_nvim_treesitter = true }),
-          a = ai.gen_spec.treesitter({ a = '@parameter.outer', i = '@parameter.inner' }, { use_nvim_treesitter = true }),
+          f = ai.gen_spec.treesitter { a = '@function.outer', i = '@function.inner' },
+          c = ai.gen_spec.treesitter { a = '@class.outer', i = '@class.inner' },
+          a = ai.gen_spec.treesitter { a = '@parameter.outer', i = '@parameter.inner' },
         },
       }
 
@@ -517,7 +519,6 @@ require('lazy').setup({
 
   {
     'nvim-lualine/lualine.nvim',
-    dependencies = { 'nvim-tree/nvim-web-devicons' },
     config = function()
       require('lualine').setup {
         options = {
@@ -552,8 +553,6 @@ require('lazy').setup({
   -- Fuzzy Finder (files, lsp, etc)
   {
     'ibhagwan/fzf-lua',
-    -- optional for icon support
-    dependencies = { 'nvim-tree/nvim-web-devicons' },
     config = function()
       -- calling `setup` is optional for customization
       require('fzf-lua').setup {
@@ -602,9 +601,13 @@ require('lazy').setup({
     event = { 'BufReadPre', 'BufNewFile' },
     config = function()
       local lint = require 'lint'
-
-      lint.linters_by_ft = {
+            lint.linters_by_ft = {
         scss = { 'stylelint' },
+        ruby = { 'rubocop' }, -- drop this line if you don't use rubocop on Mac
+        javascript = { 'eslint' },
+        javascriptreact = { 'eslint' },
+        typescript = { 'eslint' },
+        typescriptreact = { 'eslint' },
       }
       vim.api.nvim_create_autocmd({ 'BufWritePost' }, {
         callback = function()
@@ -637,7 +640,7 @@ require('lazy').setup({
           ruby = { 'rubocop' },
         },
         format_on_save = {
-          lsp_fallback = true,
+          lsp_format = 'fallback',
           async = false,
           timeout_ms = 1000,
         },
@@ -661,18 +664,8 @@ require('lazy').setup({
   },
 
   {
-    'pmizio/typescript-tools.nvim',
-    dependencies = { 'nvim-lua/plenary.nvim', 'neovim/nvim-lspconfig' },
-    opts = {},
-    config = function()
-      require('typescript-tools').setup {}
-    end,
-  },
-
-  {
     'goolord/alpha-nvim',
     event = 'VimEnter',
-    dependencies = { 'nvim-tree/nvim-web-devicons' },
     config = function()
       local alpha = require 'alpha'
       local dashboard = require 'alpha.themes.dashboard'
@@ -692,10 +685,13 @@ require('lazy').setup({
         dashboard.button('g', '  search', '<cmd>FzfLua live_grep_glob<CR>'),
         dashboard.button('q', '󰅚  Quit NVIM', ':qa<CR>'),
       }
-      local handle = io.popen 'fortune'
-      local fortune = handle:read '*a'
-      handle:close()
-      dashboard.section.footer.val = fortune
+      if vim.fn.executable 'fortune' == 1 then
+        local handle = io.popen 'fortune'
+        if handle then
+          dashboard.section.footer.val = handle:read '*a'
+          handle:close()
+        end
+      end
 
       dashboard.config.opts.noautocmd = true
 
@@ -814,6 +810,10 @@ require('lazy').setup({
       ---@param buf integer
       ---@param language string
       local function treesitter_try_attach(buf, language)
+        -- check if the buffer is valid (might not be after async install completes)
+        if not vim.api.nvim_buf_is_valid(buf) then
+          return
+        end
         -- check if parser exists and load it
         if not vim.treesitter.language.add(language) then
           return
